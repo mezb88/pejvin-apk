@@ -54,6 +54,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    permissions:
+      contents: write
+      actions: read
 
     steps:
       - name: Free space report and cleanup
@@ -969,6 +972,28 @@ jobs:
           else
             echo "::error::no .apk file anywhere under client/ - the build produced nothing"
           fi
+
+      - name: Publish to Releases
+        # Releases are permanent and give a plain .apk link, unlike artifacts
+        # (which expire and hide inside a zip). This is the copy to hand out.
+        if: always()
+        run: |
+          set +e
+          if [ ! -s out/Pejvin.apk ]; then
+            echo "::warning::no apk in out/ - nothing to publish"
+            exit 0
+          fi
+          TAG="pejvin-$(date -u +%Y%m%d-%H%M%S)"
+          gh release create "$TAG" out/Pejvin.apk \
+            --title "Pejvin $TAG" \
+            --notes "Automatic Pejvin build from ${GITHUB_SHA:-unknown}" 
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::gh release create failed (rc=$rc)"
+            exit $rc
+          fi
+          gh release list --limit 1 || true
+          echo "release published: $TAG"
 
       - name: Upload APK
         # always(): a step *after* a successful build must never be able to
