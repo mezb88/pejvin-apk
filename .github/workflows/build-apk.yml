@@ -716,7 +716,7 @@ jobs:
               shutil.copyfile(new_png, old_png)
               print("  [OK]   legacy alias server_owpengram.png = Pejvin logo")
           refs = 0
-          for p in java_files() + glob.glob(os.path.join(RES, "**", "*.xml"), recursive=True):
+          for p in list(java_files()) + glob.glob(os.path.join(RES, "**", "*.xml"), recursive=True):
               t = open(p, encoding="utf-8").read()
               if "server_owpengram" in t:
                   refs += t.count("server_owpengram")
