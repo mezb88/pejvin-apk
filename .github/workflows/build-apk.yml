@@ -948,6 +948,28 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: Collect the APK
+        # Never guess the output path again: find whatever Gradle produced and
+        # copy it to out/Pejvin.apk, so the upload can only ever miss if there
+        # is no APK at all.
+        if: always()
+        run: |
+          set +e
+          rm -rf out && mkdir -p out
+          echo "--- every apk Gradle left behind ---"
+          find client -name '*.apk' -type f 2>/dev/null | head -20
+          found=$(find client -name '*.apk' -type f -path '*/outputs/*' 2>/dev/null | head -1)
+          if [ -z "$found" ]; then
+            found=$(find client -name '*.apk' -type f 2>/dev/null | grep -v intermediates | head -1)
+          fi
+          echo "chosen: [$found]"
+          if [ -n "$found" ]; then
+            cp "$found" out/Pejvin.apk
+            ls -lh out/
+          else
+            echo "::error::no .apk file anywhere under client/ - the build produced nothing"
+          fi
+
       - name: Upload APK
         # always(): a step *after* a successful build must never be able to
         # throw the finished APK away again.
@@ -955,6 +977,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: pejvin-apk
-          path: client/TMessagesProj_AppStandalone/build/outputs/apk/**/*.apk
-          if-no-files-found: ignore
+          path: |
+            out/Pejvin.apk
+            client/TMessagesProj_AppStandalone/build/outputs/apk/**/*.apk
+          if-no-files-found: error
           retention-days: 30
