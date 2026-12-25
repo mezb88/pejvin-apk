@@ -56,8 +56,23 @@ jobs:
     timeout-minutes: 350
 
     steps:
-      - name: Free space report
-        run: df -h / ; nproc ; free -g
+      - name: Free space report and cleanup
+        run: |
+          set +e
+          echo "=== before ==="
+          df -h / ; nproc ; free -g
+          # The runner image is pre-loaded with tools this build never uses.
+          # Run 2 hit "97% full, 2.4G left" right before the native build --
+          # the C++ step needs several GB, so make room first.
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /opt/ghc /usr/local/share/boost /usr/share/swift /usr/local/.ghcup /opt/az
+          sudo rm -rf /usr/local/lib/android/sdk/system-images /usr/local/lib/android/sdk/emulator
+          sudo rm -rf /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/local/lib/android/sdk/ndk/2[0-7].*
+          docker system prune -af || true
+          sudo apt-get clean || true
+          echo "=== after ==="
+          df -h /
 
       - name: Get this repository (language packs)
         uses: actions/checkout@v4
