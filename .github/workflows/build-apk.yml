@@ -5,7 +5,7 @@
 #   Gradle died at validateSigningAfatDebug. This keystore is a
 #   throwaway one, embedded so every build has the SAME signature
 #   (otherwise each APK would need an uninstall before installing).
-#   v3.6: -Pandroid.injected.build.abi=arm64-v8a. The app module's
+#   v3.6:. The app module's
 #   abiFilters did NOT stop the C++ build from compiling x86/x86_64,
 #   which tripled the build time.
 #   v3.7: three fixes.
@@ -874,14 +874,12 @@ jobs:
             echo "::warning::aapt2 binary not found - skipping the pre-compile check"
           fi
           set +e
-          ./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone \
-            -Pandroid.injected.build.abi=arm64-v8a --no-daemon --dry-run > /tmp/graph.log 2>&1
+          ./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone --no-daemon --dry-run > /tmp/graph.log 2>&1
           grep -E '^:TMessagesProj_AppStandalone:(package|validateSigning|assemble|bundle)' /tmp/graph.log \
             | head -12 > /tmp/graph.txt
           echo "::notice::task graph: $(tr '\n' ' ' < /tmp/graph.txt | cut -c1-700)"
           echo "::notice::graph lines: $(wc -l < /tmp/graph.txt) | tail: $(tail -2 /tmp/graph.log | tr '\n' ' ' | cut -c1-300)"
           timeout 900 ./gradlew :TMessagesProj_AppStandalone:compileAfatDebugJavaWithJavac \
-            -Pandroid.injected.build.abi=arm64-v8a \
             --no-daemon -POWPENGRAM_BUILD=0 2>&1 | tee -a ../probe.log
           rc=${PIPESTATUS[0]}
           if [ "$rc" -eq 124 ]; then
@@ -922,13 +920,11 @@ jobs:
           set -o pipefail
           set +e
           ./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone \
-            -Pandroid.injected.build.abi=arm64-v8a \
             --no-daemon --stacktrace -POWPENGRAM_BUILD=0 2>&1 | tee ../build.log
           rc=${PIPESTATUS[0]}
           if [ "$rc" -ne 0 ]; then
             echo "::warning::release build failed (rc=$rc) - falling back to the debug build"
             ./gradlew :TMessagesProj_AppStandalone:assembleAfatDebug \
-              -Pandroid.injected.build.abi=arm64-v8a \
               --no-daemon --stacktrace -POWPENGRAM_BUILD=0 2>&1 | tee -a ../build.log
             rc=${PIPESTATUS[0]}
           fi
@@ -1043,32 +1039,79 @@ jobs:
             echo "::error::the build produced no apk anywhere on the runner"
           fi
 
+      - name: Strip android:testOnly if the build added it
+        # AGP marks an APK testOnly when it runs in its IDE-injection mode, and
+        # Android then refuses to install it ("package appears to be invalid").
+        # The build no longer passes android.injected.*, but this repairs the
+        # artefact anyway so a flag can never reach the release.
+        if: always()
+        run: |
+          set +e
+          if [ ! -s out/Pejvin.apk ]; then echo "nothing to patch"; exit 0; fi
+          AAPT2=$(ls -d "${ANDROID_SDK_ROOT}"/build-tools/*/aapt2 2>/dev/null | tail -1)
+          if [ -z "$AAPT2" ]; then echo "::warning::no aapt2, skipping the testOnly check"; exit 0; fi
+          "$AAPT2" dump xmltree --file AndroidManifest.xml out/Pejvin.apk > /tmp/tree0.txt 2>&1
+          if ! grep -qi 'testOnly' /tmp/tree0.txt; then
+            echo "no testOnly flag - nothing to do"
+            exit 0
+          fi
+          echo "testOnly found, patching the binary manifest"
+          echo 'IyEvdXNyL2Jpbi9lbnYgcHl0aG9uMwoiIiJSZW1vdmUgYW5kcm9pZDp0ZXN0T25seSBmcm9tIGEgYnVpbHQgQVBLLCB3aXRob3V0IHJlYnVpbGRpbmcgaXQuCgpBR1Agc2V0cyB0ZXN0T25seT10cnVlIHdoZW4gaXQgaXMgZHJpdmVuIHRocm91Z2ggYW5kcm9pZC5pbmplY3RlZC4qIHByb3BlcnRpZXMuCkFuZHJvaWQgdGhlbiByZWZ1c2VzIHRvIGluc3RhbGwgdGhlIEFQSyAoInBhY2thZ2UgYXBwZWFycyB0byBiZSBpbnZhbGlkIikuClRoZSBmbGFnIGlzIGEgZml4ZWQtd2lkdGggYm9vbGVhbiBpbnNpZGUgdGhlIGJpbmFyeSBBbmRyb2lkTWFuaWZlc3QueG1sLCBzbyBpdApjYW4gYmUgZmxpcHBlZCB0byBmYWxzZSBpbiBwbGFjZTsgdGhlIEFQSyBpcyByZS16aXBwZWQgYW5kIChlbHNld2hlcmUpIHJlLXNpZ25lZC4KCnVzYWdlOiBwYXRjaF90ZXN0b25seS5weSBpbi5hcGsgb3V0LmFwawpleGl0IDAgPSBwYXRjaGVkIChvciBub3RoaW5nIHRvIHBhdGNoKSwgMyA9IHN0cnVjdHVyZSBub3QgdW5kZXJzdG9vZAoiIiIKaW1wb3J0IHN0cnVjdAppbXBvcnQgc3lzCmltcG9ydCB6aXBmaWxlCgpSRVNfU1RSSU5HX1BPT0wgPSAweDAwMDEKUkVTX1hNTF9UWVBFID0gMHgwMDAzClJFU19YTUxfU1RBUlRfRUxFTUVOVCA9IDB4MDEwMgpUWVBFX0lOVF9CT09MRUFOID0gMHgxMgoKCmRlZiBzdHJpbmdfcG9vbChkYXRhLCBvZmYpOgogICAgKF90LCBoZWFkZXJfc2l6ZSwgX3NpemUpID0gc3RydWN0LnVucGFja19mcm9tKCI8SEhJIiwgZGF0YSwgb2ZmKQogICAgY291bnQsIF9zYywgZmxhZ3MsIHN0cmluZ3Nfc3RhcnQsIF9zdCA9IHN0cnVjdC51bnBhY2tfZnJvbSgiPElJSUlJIiwgZGF0YSwgb2ZmICsgOCkKICAgIHV0ZjggPSBib29sKGZsYWdzICYgMHgxMDApCiAgICBvZmZzID0gc3RydWN0LnVucGFja19mcm9tKCI8JWRJIiAlIGNvdW50LCBkYXRhLCBvZmYgKyBoZWFkZXJfc2l6ZSkKICAgIGJhc2UgPSBvZmYgKyBzdHJpbmdzX3N0YXJ0CiAgICBvdXQgPSBbXQogICAgZm9yIG8gaW4gb2ZmczoKICAgICAgICBwID0gYmFzZSArIG8KICAgICAgICBpZiB1dGY4OgogICAgICAgICAgICBuID0gZGF0YVtwXQogICAgICAgICAgICBwICs9IDIgaWYgbiAmIDB4ODAgZWxzZSAxCiAgICAgICAgICAgIG4gPSBkYXRhW3BdCiAgICAgICAgICAgIGlmIG4gJiAweDgwOgogICAgICAgICAgICAgICAgbiA9ICgobiAmIDB4N0YpIDw8IDgpIHwgZGF0YVtwICsgMV0KICAgICAgICAgICAgICAgIHAgKz0gMgogICAgICAgICAgICBlbHNlOgogICAgICAgICAgICAgICAgcCArPSAxCiAgICAgICAgICAgIG91dC5hcHBlbmQoZGF0YVtwOnAgKyBuXS5kZWNvZGUoInV0Zi04IiwgInJlcGxhY2UiKSkKICAgICAgICBlbHNlOgogICAgICAgICAgICBuID0gc3RydWN0LnVucGFja19mcm9tKCI8SCIsIGRhdGEsIHApWzBdCiAgICAgICAgICAgIHAgKz0gMgogICAgICAgICAgICBpZiBuICYgMHg4MDAwOgogICAgICAgICAgICAgICAgbiA9ICgobiAmIDB4N0ZGRikgPDwgMTYpIHwgc3RydWN0LnVucGFja19mcm9tKCI8SCIsIGRhdGEsIHApWzBdCiAgICAgICAgICAgICAgICBwICs9IDIKICAgICAgICAgICAgb3V0LmFwcGVuZChkYXRhW3A6cCArIG4gKiAyXS5kZWNvZGUoInV0Zi0xNi1sZSIsICJyZXBsYWNlIikpCiAgICByZXR1cm4gb3V0CgoKZGVmIHBhdGNoX21hbmlmZXN0KGRhdGEpOgogICAgIiIiUmV0dXJuIChuZXdfYnl0ZXMsIGNoYW5nZWQpIHdpdGggdGVzdE9ubHkgZm9yY2VkIHRvIGZhbHNlLiIiIgogICAgdCwgaHMsIHRvdGFsID0gc3RydWN0LnVucGFja19mcm9tKCI8SEhJIiwgZGF0YSwgMCkKICAgIGlmIHQgIT0gUkVTX1hNTF9UWVBFOgogICAgICAgIHJhaXNlIFN5c3RlbUV4aXQoIm1hbmlmZXN0IGlzIG5vdCBiaW5hcnkgeG1sICh0eXBlIDB4JTA0eCkiICUgdCkKICAgIG9mZiA9IGhzCiAgICBwb29sID0gW10KICAgIGNoYW5nZWQgPSAwCiAgICBidWYgPSBieXRlYXJyYXkoZGF0YSkKICAgIHdoaWxlIG9mZiArIDggPD0gbWluKHRvdGFsLCBsZW4oYnVmKSk6CiAgICAgICAgY3R5cGUsIGNoZHIsIGNzaXplID0gc3RydWN0LnVucGFja19mcm9tKCI8SEhJIiwgYnVmLCBvZmYpCiAgICAgICAgaWYgY3NpemUgPT0gMDoKICAgICAgICAgICAgYnJlYWsKICAgICAgICBpZiBjdHlwZSA9PSBSRVNfU1RSSU5HX1BPT0w6CiAgICAgICAgICAgIHBvb2wgPSBzdHJpbmdfcG9vbChidWYsIG9mZikKICAgICAgICBlbGlmIGN0eXBlID09IFJFU19YTUxfU1RBUlRfRUxFTUVOVDoKICAgICAgICAgICAgcCA9IG9mZiArIGNoZHIKICAgICAgICAgICAgX25zLCBuYW1lX2lkeCA9IHN0cnVjdC51bnBhY2tfZnJvbSgiPGlJIiwgYnVmLCBwKQogICAgICAgICAgICBlbG5hbWUgPSBwb29sW25hbWVfaWR4XSBpZiBuYW1lX2lkeCA8IGxlbihwb29sKSBlbHNlICI/IgogICAgICAgICAgICBhdHRyX3N0YXJ0LCBfYXN6LCBhdHRyX2NvdW50ID0gc3RydWN0LnVucGFja19mcm9tKCI8SEhIIiwgYnVmLCBwICsgOCkKICAgICAgICAgICAgYXAgPSBwICsgYXR0cl9zdGFydAogICAgICAgICAgICBmb3IgaSBpbiByYW5nZShhdHRyX2NvdW50KToKICAgICAgICAgICAgICAgIGEgPSBhcCArIGkgKiAyMAogICAgICAgICAgICAgICAgX2FucywgYV9uYW1lLCBhX3JhdywgX3RzeiwgX3IwLCBhX3R5cGUsIGFfZGF0YSA9IHN0cnVjdC51bnBhY2tfZnJvbSgiPGlJSUhCQkkiLCBidWYsIGEpCiAgICAgICAgICAgICAgICBhbmFtZSA9IHBvb2xbYV9uYW1lXSBpZiBhX25hbWUgPCBsZW4ocG9vbCkgZWxzZSAiPyIKICAgICAgICAgICAgICAgIGlmIGFuYW1lICE9ICJ0ZXN0T25seSI6CiAgICAgICAgICAgICAgICAgICAgY29udGludWUKICAgICAgICAgICAgICAgIHByaW50KCIgICVzL0AlcyA9ICVzICh0eXBlIDB4JTAyeCBkYXRhIDB4JXgpIiAlCiAgICAgICAgICAgICAgICAgICAgICAoZWxuYW1lLCBhbmFtZSwgInRydWUiIGlmIGFfZGF0YSBlbHNlICJmYWxzZSIsIGFfdHlwZSwgYV9kYXRhKSkKICAgICAgICAgICAgICAgIGlmIGFfdHlwZSA9PSBUWVBFX0lOVF9CT09MRUFOIGFuZCBhX2RhdGEgIT0gMDoKICAgICAgICAgICAgICAgICAgICBzdHJ1Y3QucGFja19pbnRvKCI8SSIsIGJ1ZiwgYSArIDgsIDB4RkZGRkZGRkYpICAgIyByYXdWYWx1ZSA9IG5vbmUKICAgICAgICAgICAgICAgICAgICBzdHJ1Y3QucGFja19pbnRvKCI8QiIsIGJ1ZiwgYSArIDE1LCBUWVBFX0lOVF9CT09MRUFOKQogICAgICAgICAgICAgICAgICAgIHN0cnVjdC5wYWNrX2ludG8oIjxJIiwgYnVmLCBhICsgMTYsIDApICAgICAgICAgICAjIGRhdGEgPSBmYWxzZQogICAgICAgICAgICAgICAgICAgIGNoYW5nZWQgKz0gMQogICAgICAgIG9mZiArPSBjc2l6ZQogICAgcmV0dXJuIGJ5dGVzKGJ1ZiksIGNoYW5nZWQKCgpkZWYgbWFpbigpOgogICAgaWYgbGVuKHN5cy5hcmd2KSAhPSAzOgogICAgICAgIHJhaXNlIFN5c3RlbUV4aXQoX19kb2NfXykKICAgIHNyYywgZHN0ID0gc3lzLmFyZ3ZbMV0sIHN5cy5hcmd2WzJdCiAgICB6aW4gPSB6aXBmaWxlLlppcEZpbGUoc3JjKQogICAgbWFuID0gemluLnJlYWQoIkFuZHJvaWRNYW5pZmVzdC54bWwiKQogICAgbmV3X21hbiwgY2hhbmdlZCA9IHBhdGNoX21hbmlmZXN0KG1hbikKICAgIHByaW50KCIgIHRlc3RPbmx5IGF0dHJpYnV0ZXMgZmxpcHBlZDogJWQiICUgY2hhbmdlZCkKICAgIHpvdXQgPSB6aXBmaWxlLlppcEZpbGUoZHN0LCAidyIpCiAgICBmb3IgaSBpbiB6aW4uaW5mb2xpc3QoKToKICAgICAgICBpZiBpLmZpbGVuYW1lID09ICJBbmRyb2lkTWFuaWZlc3QueG1sIjoKICAgICAgICAgICAgZGF0YSA9IG5ld19tYW4KICAgICAgICBlbGlmIGkuZmlsZW5hbWUudXBwZXIoKS5zdGFydHN3aXRoKCJNRVRBLUlORi8iKSBhbmQgaS5maWxlbmFtZS51cHBlcigpLmVuZHN3aXRoKAogICAgICAgICAgICAgICAgKCIuUlNBIiwgIi5EU0EiLCAiLkVDIiwgIi5TRiIsICJNQU5JRkVTVC5NRiIpKToKICAgICAgICAgICAgY29udGludWUgICAgICAgICAgIyBvbGQgc2lnbmF0dXJlIGlzIGludmFsaWQgYW55d2F5OyBhcGtzaWduZXIgcmUtYWRkcyBpdAogICAgICAgIGVsc2U6CiAgICAgICAgICAgIGRhdGEgPSB6aW4ucmVhZChpLmZpbGVuYW1lKQogICAgICAgIHppID0gemlwZmlsZS5aaXBJbmZvKGkuZmlsZW5hbWUsIGRhdGVfdGltZT1pLmRhdGVfdGltZSkKICAgICAgICB6aS5jb21wcmVzc190eXBlID0gaS5jb21wcmVzc190eXBlCiAgICAgICAgemkuZXh0ZXJuYWxfYXR0ciA9IGkuZXh0ZXJuYWxfYXR0cgogICAgICAgIHppLmNyZWF0ZV9zeXN0ZW0gPSBpLmNyZWF0ZV9zeXN0ZW0KICAgICAgICB6b3V0LndyaXRlc3RyKHppLCBkYXRhKQogICAgem91dC5jbG9zZSgpCiAgICB6aW4uY2xvc2UoKQogICAgcHJpbnQoIiAgd3JvdGUgJXMiICUgZHN0KQoKCmlmIF9fbmFtZV9fID09ICJfX21haW5fXyI6CiAgICBtYWluKCkK' | base64 -d > /tmp/patch_testonly.py
+          python3 /tmp/patch_testonly.py out/Pejvin.apk out/patched.apk || exit 1
+          mv -f out/patched.apk out/Pejvin.apk
+          "$AAPT2" dump xmltree --file AndroidManifest.xml out/Pejvin.apk > /tmp/tree1.txt 2>&1
+          if grep -qi 'testOnly' /tmp/tree1.txt; then
+            echo "::error::testOnly is still there after patching"
+            exit 1
+          fi
+          echo "testOnly removed"
+
       - name: Verify and sign the APK
+        # AGP 9 leaves the APK in build/intermediates/apk/... and its signature
+        # state is not reliable there. Always: align, sign with the Pejvin
+        # keystore, then verify. An unsigned apk is exactly what Android
+        # rejects with "package appears to be invalid".
         if: always()
         run: |
           set +e
           if [ ! -s out/Pejvin.apk ]; then echo "::warning::nothing to verify"; exit 0; fi
+          echo "--- what came out of the build ---"
           ls -lh out/Pejvin.apk
-          echo "--- is it a real apk? ---"
-          unzip -l out/Pejvin.apk | grep -E 'AndroidManifest.xml|classes.*dex|lib/arm64' | head -5
+          unzip -l out/Pejvin.apk | grep -E 'AndroidManifest.xml|classes.*\.dex|lib/arm64' | head -5
           APKSIGNER=$(ls -d "${ANDROID_SDK_ROOT}"/build-tools/*/apksigner 2>/dev/null | tail -1)
           ZIPALIGN=$(ls -d "${ANDROID_SDK_ROOT}"/build-tools/*/zipalign 2>/dev/null | tail -1)
-          if unzip -l out/Pejvin.apk | grep -qE 'META-INF/.*\.(RSA|DSA|EC)'; then
-            echo "the apk is already signed"
-          elif [ -n "$APKSIGNER" ] && [ -f client/TMessagesProj/config/release.keystore ]; then
-            echo "not signed - signing with the Pejvin keystore"
-            if [ -n "$ZIPALIGN" ]; then
-              "$ZIPALIGN" -p -f 4 out/Pejvin.apk out/aligned.apk && mv -f out/aligned.apk out/Pejvin.apk
-            fi
-            "$APKSIGNER" sign --ks client/TMessagesProj/config/release.keystore \
-              --ks-pass pass:android --key-pass pass:android --ks-key-alias androidkey \
-              out/Pejvin.apk && echo "signed"
-          else
-            echo "::error::apk is unsigned and no apksigner/keystore available"
+          echo "apksigner: $APKSIGNER"
+          echo "zipalign : $ZIPALIGN"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found - cannot guarantee a valid apk"
+            exit 1
           fi
-          [ -n "$APKSIGNER" ] && "$APKSIGNER" verify --print-certs out/Pejvin.apk | head -5
-          ls -lh out/Pejvin.apk
-          echo "::notice::final apk: $(du -h out/Pejvin.apk | cut -f1)"
+          if [ -n "$ZIPALIGN" ]; then
+            "$ZIPALIGN" -p -f 4 out/Pejvin.apk out/aligned.apk || echo "::warning::zipalign complained"
+            if [ -s out/aligned.apk ]; then mv -f out/aligned.apk out/Pejvin.apk; fi
+          fi
+          "$APKSIGNER" sign --ks client/TMessagesProj/config/release.keystore \
+            --ks-pass pass:android --key-pass pass:android --ks-key-alias androidkey \
+            out/Pejvin.apk
+          if [ $? -ne 0 ]; then echo "::error::apksigner sign failed"; exit 1; fi
+          "$APKSIGNER" verify --verbose --print-certs out/Pejvin.apk
+          if [ $? -ne 0 ]; then echo "::error::apksigner verify failed - the apk would not install"; exit 1; fi
+          AAPT2=$(ls -d "${ANDROID_SDK_ROOT}"/build-tools/*/aapt2 2>/dev/null | tail -1)
+          if [ -n "$AAPT2" ]; then
+            "$AAPT2" dump xmltree --file AndroidManifest.xml out/Pejvin.apk > /tmp/tree.txt 2>&1
+            if grep -qi 'testOnly' /tmp/tree.txt; then
+              echo "::error::the apk is flagged android:testOnly=true - Android refuses to install it"
+              grep -i 'testOnly' /tmp/tree.txt | head -2
+              exit 1
+            fi
+            echo "::notice::package: $("$AAPT2" dump badging out/Pejvin.apk 2>/dev/null | grep -E '^package:|^sdkVersion|^targetSdkVersion' | tr '\n' ' ' | cut -c1-300)"
+            echo "testOnly: absent (good)"
+          fi
+          sha256sum out/Pejvin.apk | tee out/SHA256.txt
+          SIZE=$(stat -c %s out/Pejvin.apk)
+          echo "::notice::final apk ${SIZE} bytes | $(cut -c1-16 out/SHA256.txt)"
+          echo "APK_BYTES=$SIZE" >> "$GITHUB_ENV"
+          echo "APK_SHA=$(cut -d' ' -f1 out/SHA256.txt)" >> "$GITHUB_ENV"
 
       - name: Publish to Releases
         env:
@@ -1085,7 +1128,7 @@ jobs:
           TAG="pejvin-$(date -u +%Y%m%d-%H%M%S)"
           gh release create "$TAG" out/Pejvin.apk \
             --title "Pejvin $TAG" \
-            --notes "Automatic Pejvin build from ${GITHUB_SHA:-unknown}" 
+            --notes "Pejvin build ${GITHUB_SHA:-unknown} | ${APK_BYTES:-?} bytes | sha256 ${APK_SHA:-?}" 
           rc=$?
           if [ "$rc" -ne 0 ]; then
             echo "::error::gh release create failed (rc=$rc)"
