@@ -925,6 +925,16 @@ jobs:
               --no-daemon --stacktrace -POWPENGRAM_BUILD=0 2>&1 | tee -a ../build.log
             rc=${PIPESTATUS[0]}
           fi
+          {
+            echo ""
+            echo "=== gradle buildDir (this is where the apk goes) ==="
+            ./gradlew -q :TMessagesProj_AppStandalone:properties 2>/dev/null | grep -E "^(buildDir|projectDir):" || echo "(buildDir query failed)"
+            echo "=== workspace top level ==="
+            ls -1 .. | head -20
+            echo "=== every apk on the runner ==="
+            timeout 150 find / -xdev -name '*.apk' -type f -not -path '*/intermediates/*' 2>/dev/null | head -20
+          } 2>&1 | tee -a ../build.log
+          echo "::notice::build result rc=$rc | $(grep -aE 'BUILD (SUCCESSFUL|FAILED)' ../build.log | tail -1)"
           if [ "$rc" -ne 0 ]; then
             # surface the real error as annotations (no heredoc: the YAML block
             # indent would break the delimiter -- that is exactly what cost us
@@ -935,6 +945,35 @@ jobs:
           exit $rc
         env:
           GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx6g -Dfile.encoding=UTF-8"
+
+      - name: Publish diagnostics
+        # The only reliable way to see what happened on the runner: a release
+        # is public once the repo is public, so the full build.log can be read
+        # from the API without any token.
+        if: always()
+        run: |
+          set +e
+          TAG="diag-$(date -u +%Y%m%d-%H%M%S)"
+          {
+            echo "workdir: $(pwd)"
+            echo ""
+            echo "## apk files anywhere on the runner"
+            timeout 180 find / -name '*.apk' -type f -not -path '*/intermediates/*' 2>/dev/null | head -20
+            echo ""
+            echo "## outputs dirs"
+            find . -maxdepth 6 -type d -name outputs 2>/dev/null | head -20
+            echo ""
+            echo "## build dirs"
+            du -sh client/*/build 2>/dev/null | head -10
+            echo ""
+            echo "## build.log tail"
+            tail -60 build.log 2>/dev/null
+          } > diag.txt
+          cat diag.txt
+          gh release create "$TAG" --title "diagnostics $TAG" --notes-file diag.txt \
+            || echo "::warning::could not create the diagnostics release"
+          gh release upload "$TAG" build.log --clobber \
+            || echo "::warning::could not attach build.log"
 
       - name: Show APK
         if: always()
@@ -976,6 +1015,11 @@ jobs:
             echo "not under the workspace - widening the search"
             find "${RUNNER_WORKSPACE:-/home/runner/work}" -name '*.apk' -type f -not -path '*/intermediates/*' 2>/dev/null | head -20
             found=$(find "${RUNNER_WORKSPACE:-/home/runner/work}" -name '*.apk' -type f -not -path '*/intermediates/*' 2>/dev/null | head -1)
+          fi
+          echo "::notice::apk search: [$(find . -name '*.apk' -type f -not -path '*/intermediates/*' 2>/dev/null | head -6 | tr '\n' ' ')]"
+          if [ -z "$found" ]; then
+            echo "not in the runner work dir either - searching the whole filesystem"
+            found=$(timeout 150 find / -xdev -name '*.apk' -type f -not -path '*/intermediates/*' 2>/dev/null | head -1)
           fi
           echo "chosen: [$found]"
           if [ -n "$found" ]; then
