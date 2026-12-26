@@ -939,13 +939,14 @@ jobs:
             echo "=== workspace top level ==="
             ls -1 .. | head -20
             echo "=== every apk on the runner ==="
-            timeout 150 find / -xdev -name '*.apk' -type f -not -path '*/intermediates/*' 2>/dev/null | head -20
+            timeout 150 find / -xdev -name '*.apk' -type f  2>/dev/null | head -20
           } 2>&1 | tee -a ../build.log
           echo "::notice::build result rc=$rc | $(grep -aE 'BUILD (SUCCESSFUL|FAILED)' ../build.log | tail -1)"
           echo "::notice::expected dir: $(ls -la TMessagesProj_AppStandalone/build/outputs/apk/afat/standalone/ 2>&1 | tr '\n' '|' | cut -c1-600)"
           echo "::notice::module build size: $(du -sh TMessagesProj_AppStandalone/build 2>&1 | tr '\n' ' ')"
           echo "::notice::outputs dirs: $(find . -maxdepth 6 -type d -name 'outputs' 2>/dev/null | head -8 | tr '\n' ' ')"
-          echo "::notice::apk/aab on runner: $(timeout 150 find / -xdev \( -name '*.apk' -o -name '*.aab' \) -type f 2>/dev/null | head -8 | tr '\n' ' ')"
+          echo "::notice::apk/aab on runner: $(timeout 150 find / -xdev \( -iname '*.apk' -o -iname '*.aab' \) -type f 2>/dev/null | head -8 | tr '\n' ' ')"
+          echo "::notice::big files made by the build: $(find / -xdev -type f -newermt '-90 min' -size +20M 2>/dev/null | grep -v -E '^/(proc|sys|usr|opt|var/lib)' | head -10 | tr '\n' ' ')"
           if [ "$rc" -ne 0 ]; then
             # surface the real error as annotations (no heredoc: the YAML block
             # indent would break the delimiter -- that is exactly what cost us
@@ -971,7 +972,7 @@ jobs:
             echo "workdir: $(pwd)"
             echo ""
             echo "## apk files anywhere on the runner"
-            timeout 180 find / -name '*.apk' -type f -not -path '*/intermediates/*' 2>/dev/null | head -20
+            timeout 180 find / -name '*.apk' -type f  2>/dev/null | head -20
             echo ""
             echo "## outputs dirs"
             find . -maxdepth 6 -type d -name outputs 2>/dev/null | head -20
@@ -992,7 +993,7 @@ jobs:
         if: always()
         run: |
           echo "--- apk files anywhere in the workspace ---"
-          find . -name "*.apk" -type f -not -path "*/intermediates/*" -exec ls -lh {} \; 2>/dev/null || true
+          find . -name "*.apk" -type f -exec ls -lh {} \; 2>/dev/null || true
           echo "--- build dirs that gradle actually used ---"
           find . -maxdepth 3 -type d -name "outputs" 2>/dev/null | head -20
           df -h / || true
@@ -1007,40 +1008,67 @@ jobs:
           retention-days: 7
 
       - name: Collect the APK
-        # Never guess the output path again: find whatever Gradle produced and
-        # copy it to out/Pejvin.apk, so the upload can only ever miss if there
-        # is no APK at all.
+        # Never guess the output path: search the workspace, then the runner
+        # work dir, then the whole filesystem, then any big file the build
+        # just wrote (in case the output is named strangely).
         if: always()
         run: |
           set +e
           rm -rf out && mkdir -p out
-          # Runs 4 and 5 proved the APK is NOT under client/: this fork sends
-          # the outputs somewhere else (the workspace root build dir), so the
-          # search now covers the whole workspace and, as a last resort, the
-          # runner work dir.
-          echo "--- every apk under the workspace ---"
-          find . -name '*.apk' -type f -not -path '*/intermediates/*' 2>/dev/null | head -40
-          found=$(find . -name '*.apk' -type f -path '*/outputs/*' 2>/dev/null | head -1)
+          echo "--- apk under the workspace ---"
+          find . -iname '*.apk' -type f  2>/dev/null | head -40
+          found=$(find . -iname '*.apk' -type f -path '*/outputs/*' 2>/dev/null | head -1)
           if [ -z "$found" ]; then
-            found=$(find . -name '*.apk' -type f -not -path '*/intermediates/*' 2>/dev/null | head -1)
+            found=$(find . -iname '*.apk' -type f  2>/dev/null | head -1)
           fi
           if [ -z "$found" ]; then
-            echo "not under the workspace - widening the search"
-            find "${RUNNER_WORKSPACE:-/home/runner/work}" -name '*.apk' -type f -not -path '*/intermediates/*' 2>/dev/null | head -20
-            found=$(find "${RUNNER_WORKSPACE:-/home/runner/work}" -name '*.apk' -type f -not -path '*/intermediates/*' 2>/dev/null | head -1)
+            echo "not in the workspace - searching the runner work dir"
+            found=$(find "${RUNNER_WORKSPACE:-/home/runner/work}" -iname '*.apk' -type f  2>/dev/null | head -1)
           fi
-          echo "::notice::apk search: [$(find . -name '*.apk' -type f -not -path '*/intermediates/*' 2>/dev/null | head -6 | tr '\n' ' ')]"
           if [ -z "$found" ]; then
-            echo "not in the runner work dir either - searching the whole filesystem"
-            found=$(timeout 150 find / -xdev -name '*.apk' -type f -not -path '*/intermediates/*' 2>/dev/null | head -1)
+            echo "not in the work dir either - searching the whole filesystem"
+            found=$(timeout 150 find / -xdev -iname '*.apk' -type f  2>/dev/null | head -1)
           fi
+          if [ -z "$found" ]; then
+            echo "no file named *.apk anywhere - looking for what the build just wrote"
+            found=$(timeout 240 find / -type f -newermt '-90 min' -size +20M 2>/dev/null \
+              | grep -v -E '^/(proc|sys|dev|usr|opt|var/lib|home/runner/\.gradle)' | head -1)
+          fi
+          echo "::notice::apk search: [$(find . -iname '*.apk' -type f  2>/dev/null | head -6 | tr '\n' ' ')]"
           echo "chosen: [$found]"
           if [ -n "$found" ]; then
             cp "$found" out/Pejvin.apk
             ls -lh out/
           else
-            echo "::error::no .apk file anywhere under client/ - the build produced nothing"
+            echo "::error::the build produced no apk anywhere on the runner"
           fi
+
+      - name: Verify and sign the APK
+        if: always()
+        run: |
+          set +e
+          if [ ! -s out/Pejvin.apk ]; then echo "::warning::nothing to verify"; exit 0; fi
+          ls -lh out/Pejvin.apk
+          echo "--- is it a real apk? ---"
+          unzip -l out/Pejvin.apk | grep -E 'AndroidManifest.xml|classes.*dex|lib/arm64' | head -5
+          APKSIGNER=$(ls -d "${ANDROID_SDK_ROOT}"/build-tools/*/apksigner 2>/dev/null | tail -1)
+          ZIPALIGN=$(ls -d "${ANDROID_SDK_ROOT}"/build-tools/*/zipalign 2>/dev/null | tail -1)
+          if unzip -l out/Pejvin.apk | grep -qE 'META-INF/.*\.(RSA|DSA|EC)'; then
+            echo "the apk is already signed"
+          elif [ -n "$APKSIGNER" ] && [ -f client/TMessagesProj/config/release.keystore ]; then
+            echo "not signed - signing with the Pejvin keystore"
+            if [ -n "$ZIPALIGN" ]; then
+              "$ZIPALIGN" -p -f 4 out/Pejvin.apk out/aligned.apk && mv -f out/aligned.apk out/Pejvin.apk
+            fi
+            "$APKSIGNER" sign --ks client/TMessagesProj/config/release.keystore \
+              --ks-pass pass:android --key-pass pass:android --ks-key-alias androidkey \
+              out/Pejvin.apk && echo "signed"
+          else
+            echo "::error::apk is unsigned and no apksigner/keystore available"
+          fi
+          [ -n "$APKSIGNER" ] && "$APKSIGNER" verify --print-certs out/Pejvin.apk | head -5
+          ls -lh out/Pejvin.apk
+          echo "::notice::final apk: $(du -h out/Pejvin.apk | cut -f1)"
 
       - name: Publish to Releases
         env:
