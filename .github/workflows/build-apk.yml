@@ -873,6 +873,13 @@ jobs:
           else
             echo "::warning::aapt2 binary not found - skipping the pre-compile check"
           fi
+          set +e
+          ./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone \
+            -Pandroid.injected.build.abi=arm64-v8a --no-daemon --dry-run > /tmp/graph.log 2>&1
+          grep -E '^:TMessagesProj_AppStandalone:(package|validateSigning|assemble|bundle)' /tmp/graph.log \
+            | head -12 > /tmp/graph.txt
+          echo "::notice::task graph: $(tr '\n' ' ' < /tmp/graph.txt | cut -c1-700)"
+          echo "::notice::graph lines: $(wc -l < /tmp/graph.txt) | tail: $(tail -2 /tmp/graph.log | tr '\n' ' ' | cut -c1-300)"
           timeout 900 ./gradlew :TMessagesProj_AppStandalone:compileAfatDebugJavaWithJavac \
             -Pandroid.injected.build.abi=arm64-v8a \
             --no-daemon -POWPENGRAM_BUILD=0 2>&1 | tee -a ../probe.log
@@ -935,6 +942,10 @@ jobs:
             timeout 150 find / -xdev -name '*.apk' -type f -not -path '*/intermediates/*' 2>/dev/null | head -20
           } 2>&1 | tee -a ../build.log
           echo "::notice::build result rc=$rc | $(grep -aE 'BUILD (SUCCESSFUL|FAILED)' ../build.log | tail -1)"
+          echo "::notice::expected dir: $(ls -la TMessagesProj_AppStandalone/build/outputs/apk/afat/standalone/ 2>&1 | tr '\n' '|' | cut -c1-600)"
+          echo "::notice::module build size: $(du -sh TMessagesProj_AppStandalone/build 2>&1 | tr '\n' ' ')"
+          echo "::notice::outputs dirs: $(find . -maxdepth 6 -type d -name 'outputs' 2>/dev/null | head -8 | tr '\n' ' ')"
+          echo "::notice::apk/aab on runner: $(timeout 150 find / -xdev \( -name '*.apk' -o -name '*.aab' \) -type f 2>/dev/null | head -8 | tr '\n' ' ')"
           if [ "$rc" -ne 0 ]; then
             # surface the real error as annotations (no heredoc: the YAML block
             # indent would break the delimiter -- that is exactly what cost us
@@ -947,6 +958,8 @@ jobs:
           GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx6g -Dfile.encoding=UTF-8"
 
       - name: Publish diagnostics
+        env:
+          GH_TOKEN: ${{ github.token }}
         # The only reliable way to see what happened on the runner: a release
         # is public once the repo is public, so the full build.log can be read
         # from the API without any token.
@@ -1030,6 +1043,8 @@ jobs:
           fi
 
       - name: Publish to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
         # Releases are permanent and give a plain .apk link, unlike artifacts
         # (which expire and hide inside a zip). This is the copy to hand out.
         if: always()
