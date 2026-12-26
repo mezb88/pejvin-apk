@@ -939,7 +939,10 @@ jobs:
       - name: Show APK
         if: always()
         run: |
-          find client/TMessagesProj_AppStandalone/build/outputs -name "*.apk" -exec ls -lh {} \; || true
+          echo "--- apk files anywhere in the workspace ---"
+          find . -name "*.apk" -type f -not -path "*/intermediates/*" -exec ls -lh {} \; 2>/dev/null || true
+          echo "--- build dirs that gradle actually used ---"
+          find . -maxdepth 3 -type d -name "outputs" 2>/dev/null | head -20
           df -h / || true
 
       - name: Upload build log on failure
@@ -959,11 +962,20 @@ jobs:
         run: |
           set +e
           rm -rf out && mkdir -p out
-          echo "--- every apk Gradle left behind ---"
-          find client -name '*.apk' -type f 2>/dev/null | head -20
-          found=$(find client -name '*.apk' -type f -path '*/outputs/*' 2>/dev/null | head -1)
+          # Runs 4 and 5 proved the APK is NOT under client/: this fork sends
+          # the outputs somewhere else (the workspace root build dir), so the
+          # search now covers the whole workspace and, as a last resort, the
+          # runner work dir.
+          echo "--- every apk under the workspace ---"
+          find . -name '*.apk' -type f -not -path '*/intermediates/*' 2>/dev/null | head -40
+          found=$(find . -name '*.apk' -type f -path '*/outputs/*' 2>/dev/null | head -1)
           if [ -z "$found" ]; then
-            found=$(find client -name '*.apk' -type f 2>/dev/null | grep -v intermediates | head -1)
+            found=$(find . -name '*.apk' -type f -not -path '*/intermediates/*' 2>/dev/null | head -1)
+          fi
+          if [ -z "$found" ]; then
+            echo "not under the workspace - widening the search"
+            find "${RUNNER_WORKSPACE:-/home/runner/work}" -name '*.apk' -type f -not -path '*/intermediates/*' 2>/dev/null | head -20
+            found=$(find "${RUNNER_WORKSPACE:-/home/runner/work}" -name '*.apk' -type f -not -path '*/intermediates/*' 2>/dev/null | head -1)
           fi
           echo "chosen: [$found]"
           if [ -n "$found" ]; then
