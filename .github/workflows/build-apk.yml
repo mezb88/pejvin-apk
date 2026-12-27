@@ -779,6 +779,80 @@ jobs:
 
           PY
 
+      - name: Pejvin v3.9 (resolve DDNS inside the native socket layer)
+        working-directory: client
+        run: |
+          python3 - <<'PY'
+          # ============================================================
+          #  Pejvin v3.9  (working-directory: client)
+          #
+          #  Why this exists: the built-in server host is a DDNS name
+          #  (nexa.localip.ir). v3.7 resolves it in Java before the native
+          #  call -- but Android refuses DNS on some threads, and when
+          #  java.net.InetAddress.getAllByName() throws, resolveHost()
+          #  returns the raw hostname. The socket layer then runs
+          #  inet_pton(), which only accepts a numeric IPv4, so it closes
+          #  the socket: the login screen sits on "Connecting..." for
+          #  ever and no OTP is ever sent, while entering the same server
+          #  as a numeric IP works.
+          #
+          #  Fix: ConnectionSocket.cpp falls back to getaddrinfo() on its
+          #  own (network) thread. A hostname now resolves no matter what
+          #  the Java layer managed to do, and a changed dynamic IP is
+          #  picked up on the next connection.
+          # ============================================================
+          import sys
+
+          CS = "TMessagesProj/jni/tgnet/ConnectionSocket.cpp"
+          MARK = "Pejvin: DDNS"
+
+          OLD = """            if (inet_pton(AF_INET, address.c_str(), &socketAddress.sin_addr.s_addr) != 1) {
+                          if (LOGS_ENABLED) DEBUG_E("connection(%p) bad ipv4 %s", this, address.c_str());
+                          closeSocket(1, -1);
+                          return;
+                      }"""
+
+          src = open(CS, encoding="utf-8").read()
+          if MARK in src:
+              print("  [OK]   native DDNS resolve already present")
+              sys.exit(0)
+
+          # real indentation in the file: 12 spaces inside the else-branch
+          OLD = OLD.replace("\n                          ", "\n                ").replace(
+              'if (inet_pton', 'if (inet_pton')
+
+          if src.count(OLD) != 1:
+              print("##[error] ConnectionSocket.cpp: the ipv4 inet_pton block matched %d times (expected 1)"
+                    % src.count(OLD))
+              sys.exit(1)
+
+          NEW = """            if (inet_pton(AF_INET, address.c_str(), &socketAddress.sin_addr.s_addr) != 1) {
+                /* Pejvin: DDNS -- a hostname can reach this socket layer (the Java
+                   resolver is not allowed to run DNS on every thread, and returns the
+                   raw name when it fails). Resolve it here on the network thread
+                   instead of closing the socket, so a DDNS name connects and a changed
+                   dynamic IP is picked up on the next connection. */
+                struct addrinfo pjHints;
+                struct addrinfo *pjRes = nullptr;
+                memset(&pjHints, 0, sizeof(pjHints));
+                pjHints.ai_family = AF_INET;
+                pjHints.ai_socktype = SOCK_STREAM;
+                int pjRc = getaddrinfo(address.c_str(), nullptr, &pjHints, &pjRes);
+                if (pjRc != 0 || pjRes == nullptr || pjRes->ai_addr == nullptr) {
+                    if (pjRes != nullptr) freeaddrinfo(pjRes);
+                    if (LOGS_ENABLED) DEBUG_E("connection(%p) bad ipv4 %s", this, address.c_str());
+                    closeSocket(1, -1);
+                    return;
+                }
+                socketAddress.sin_addr.s_addr = ((struct sockaddr_in *) pjRes->ai_addr)->sin_addr.s_addr;
+                freeaddrinfo(pjRes);
+            }"""
+
+          open(CS, "w", encoding="utf-8", newline="").write(src.replace(OLD, NEW, 1))
+          print("  [OK]   ConnectionSocket.cpp resolves the DDNS name in getaddrinfo()")
+          print("v3.9 patch complete")
+          PY
+
       - name: Sanity check the rebrand
         run: |
           set -u
