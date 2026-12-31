@@ -619,7 +619,6 @@ jobs:
           import glob
           import os
           import re
-          import shutil
           import sys
 
           ROOT = "TMessagesProj/src/main"
@@ -851,6 +850,283 @@ jobs:
           open(CS, "w", encoding="utf-8", newline="").write(src.replace(OLD, NEW, 1))
           print("  [OK]   ConnectionSocket.cpp resolves the DDNS name in getaddrinfo()")
           print("v3.9 patch complete")
+          PY
+
+      - name: Pejvin v4.0 (name per phone language, fa/ar de-brand, 3 locales, one icon)
+        working-directory: client
+        run: |
+          set -eu
+          echo "[*] v4.0 start"
+          python3 - <<'PY'
+          # ============================================================
+          #  Pejvin v4.0
+          #
+          #  A. the app name follows the phone language:
+          #       values/strings.xml     AppName = Pejvin     (English)
+          #       values-fa/strings.xml  AppName = پژوین      (Persian)
+          #       values-ar/strings.xml  AppName = بيجفين     (Arabic)
+          #     android:label="@string/AppName" then localises itself.
+          #     v3.8 wrote the Persian word into EVERY locale, which is why
+          #     an English phone still showed the Persian name.
+          #  B. the Persian / Arabic packs still carry Telegram's own
+          #     translations, so the intro + login screen said تلگرام.
+          #     Only the text between > and < is rewritten (never a
+          #     name="..." attribute, that would orphan R.string.*).
+          #  C. only en / fa / ar survive; every other values-xx folder is
+          #     dropped, but a folder is kept when it defines a string the
+          #     default pack does not have (that would break R.string).
+          #  D. the "App Icon" row in chat settings offered a second,
+          #     black OwpenGram icon.  The picker entry now previews the
+          #     orange Pejvin mark and is hidden; the VintageIcon launcher
+          #     alias is repointed at @mipmap/ic_launcher, so a phone that
+          #     already picked the black one turns orange after the update.
+          # ============================================================
+          import glob
+          import os
+          import re
+          import shutil
+          import sys
+          import xml.etree.ElementTree as ET
+
+          ROOT = "TMessagesProj/src/main"
+          RES = ROOT + "/res"
+          JAVA = ROOT + "/java"
+
+          NAME_EN = "Pejvin"
+          NAME_FA = "\u067e\u0698\u0648\u06cc\u0646"                    # پژوین
+          NAME_AR = "\u0628\u064a\u062c\u0641\u064a\u0646"              # بيجفين
+          BETA_EN = NAME_EN + " Beta"
+          BETA_FA = NAME_FA + " Beta"
+          BETA_AR = NAME_AR + " Beta"
+
+          fails = []
+
+
+          def rd(p):
+              return open(p, encoding="utf-8").read()
+
+
+          def wr(p, t):
+              open(p, "w", encoding="utf-8", newline="").write(t)
+
+
+          # ---------- A. one app name per language ----------
+          print("=== A. app name per language ===")
+          for path, val, beta in (
+              (RES + "/values/strings.xml", NAME_EN, BETA_EN),
+              (RES + "/values-fa/strings.xml", NAME_FA, BETA_FA),
+              (RES + "/values-ar/strings.xml", NAME_AR, BETA_AR),
+          ):
+              if not os.path.exists(path):
+                  fails.append("missing " + path)
+                  continue
+              t = rd(path)
+              o = t
+              t = re.sub(r'(<string name="AppName">)[^<]*(</string>)',
+                         lambda m: m.group(1) + val + m.group(2), t)
+              t = re.sub(r'(<string name="AppNameBeta">)[^<]*(</string>)',
+                         lambda m: m.group(1) + beta + m.group(2), t)
+              if '<string name="AppName">' not in t:
+                  t = t.replace("</resources>",
+                                '    <string name="AppName">' + val + "</string>\n</resources>", 1)
+              if '<string name="AppNameBeta">' not in t:
+                  t = t.replace("</resources>",
+                                '    <string name="AppNameBeta">' + beta + "</string>\n</resources>", 1)
+              if t != o:
+                  wr(path, t)
+              print("  [OK]   %-34s AppName -> %s" % (os.path.basename(os.path.dirname(path)), val))
+
+          # ---------- B. de-brand the Persian / Arabic packs ----------
+          print("=== B. fa / ar wording ===")
+          WORD_FA = [("\u062a\u0644\u06af\u0631\u0627\u0645", NAME_FA)]            # تلگرام
+          WORD_AR = [
+              ("\u062a\u064a\u0644\u064a\u062c\u0631\u0627\u0645", NAME_AR),      # تيليجرام
+              ("\u062a\u064a\u0644\u062c\u0631\u0627\u0645", NAME_AR),            # تيلجرام
+              ("\u062a\u0644\u064a\u062c\u0631\u0627\u0645", NAME_AR),            # تليجرام
+              ("\u062a\u0644\u062c\u0631\u0627\u0645", NAME_AR),                  # تلجرام
+              ("\u062a\u064a\u0644\u063a\u0631\u0627\u0645", NAME_AR),            # تيلغرام
+              ("\u062a\u0644\u063a\u0631\u0627\u0645", NAME_AR),                  # تلغرام
+          ]
+          LATIN = [
+              ("telegram.org", "pejvin.onrender.com"),
+              ("t.me/telegram", "t.me/pejvin"),
+              ("telegram.dog", "pejvin.onrender.com"),
+              ("Telegram", "Pejvin"),
+              ("TELEGRAM", "PEJVIN"),
+              ("telegram", "pejvin"),
+          ]
+
+
+          def rebrand(path, words):
+              t = rd(path)
+              hits = [0]
+
+              def fix(m):
+                  s = m.group(0)
+                  for a, b in words + LATIN:
+                      if a in s:
+                          hits[0] += s.count(a)
+                          s = s.replace(a, b)
+                  return s
+
+              t2 = re.sub(r">[^<]*<", fix, t)
+              if t2 != t:
+                  wr(path, t2)
+              return hits[0]
+
+
+          for path, words in ((RES + "/values-fa/strings.xml", WORD_FA),
+                              (RES + "/values-ar/strings.xml", WORD_AR)):
+              if not os.path.exists(path):
+                  fails.append("missing " + path)
+                  continue
+              n = rebrand(path, words)
+              print("  [OK]   %-30s %d brand words rewritten" % (os.path.basename(os.path.dirname(path)), n))
+
+          # ---------- C. keep en / fa / ar only ----------
+          print("=== C. locales ===")
+          base = rd(RES + "/values/strings.xml")
+          base_names = set(re.findall(r'<(?:string|plurals|string-array)\s+name="([^"]+)"', base))
+          kept = []
+          for d in sorted(glob.glob(RES + "/values-*")):
+              if not os.path.isdir(d):
+                  continue
+              q = os.path.basename(d)[len("values-"):]
+              if q in ("fa", "ar"):
+                  kept.append(q)
+                  continue
+              if not re.match(r'^[a-z]{2}(-r[A-Z]{2})?$', q):
+                  continue                      # values-v21 / values-night / values-sw600dp
+              sp = os.path.join(d, "strings.xml")
+              extra = []
+              if os.path.exists(sp):
+                  names = set(re.findall(r'<(?:string|plurals|string-array)\s+name="([^"]+)"', rd(sp)))
+                  extra = sorted(n for n in names if n not in base_names)
+              if extra:
+                  kept.append(q)
+                  print("  [KEEP] values-%s defines %d string(s) the default pack lacks (e.g. %s)"
+                        % (q, len(extra), extra[0]))
+                  continue
+              fp = os.path.join(d, "strings.xml")
+              if os.path.exists(fp):
+                  os.remove(fp)
+              if os.listdir(d):
+                  print("  [KEEP] values-%s still holds non-string resources (%s)"
+                        % (q, ", ".join(sorted(os.listdir(d)))))
+                  continue
+              os.rmdir(d)
+              print("  [OK]   removed values-%s" % q)
+          print("  [OK]   locales kept: en + " + ", ".join(sorted(set(kept))))
+
+          # ---------- D. one icon: the orange Pejvin mark ----------
+          print("=== D. app icon ===")
+          lic = JAVA + "/org/telegram/ui/LauncherIconController.java"
+          OLD_V = ('        VINTAGE("VintageIcon", R.drawable.owpg_icon_bg_dark, '
+                   'R.mipmap.owpg_icon_dark_foreground, R.string.ThemeDark),')
+          NEW_V = ('        VINTAGE("VintageIcon", R.drawable.owpg_icon_bg_light, '
+                   'R.mipmap.ic_launcher_foreground, R.string.AppIconDefault, false, true),')
+          t = rd(lic)
+          if NEW_V in t:
+              print("  [OK]   picker already shows the Pejvin icon only")
+          elif t.count(OLD_V) == 1:
+              wr(lic, t.replace(OLD_V, NEW_V, 1))
+              print("  [OK]   black picker entry -> orange Pejvin mark (hidden)")
+          else:
+              fails.append("LauncherIconController: the Vintage entry was not found verbatim")
+
+          for p in ("TMessagesProj/config/release/AndroidManifest_standalone.xml",
+                    "TMessagesProj/config/release/AndroidManifest.xml",
+                    "TMessagesProj/config/release/AndroidManifest_SDK23.xml",
+                    "TMessagesProj/src/main/AndroidManifest.xml"):
+              if not os.path.exists(p):
+                  continue
+              t = rd(p)
+              o = t
+              t = t.replace("@mipmap/owpg_icon_dark_launcher_round", "@mipmap/ic_launcher_round")
+              t = t.replace("@mipmap/owpg_icon_dark_launcher", "@mipmap/ic_launcher")
+              t = t.replace("@mipmap/owpg_icon_dark_foreground", "@mipmap/ic_launcher_foreground")
+              if t != o:
+                  wr(p, t)
+                  print("  [OK]   %s -> ic_launcher" % os.path.basename(p))
+
+          for p in glob.glob(RES + "/mipmap-anydpi-v26/owpg_icon_dark_launcher*.xml"):
+              t = rd(p)
+              o = t
+              t = t.replace("@drawable/owpg_icon_bg_dark", "@drawable/owpg_icon_bg_light")
+              t = t.replace("@mipmap/owpg_icon_dark_foreground", "@mipmap/ic_launcher_foreground")
+              if t != o:
+                  wr(p, t)
+                  print("  [OK]   %s repointed at the Pejvin icon" % os.path.basename(p))
+
+          p = RES + "/drawable/owpg_icon_bg_dark.xml"
+          if os.path.exists(p):
+              t = rd(p)
+              if "#000000" in t:
+                  wr(p, t.replace("#000000", "@color/ic_launcher_background"))
+                  print("  [OK]   owpg_icon_bg_dark.xml: black -> ic_launcher_background")
+
+          # ---------- E. language picker: en + fa + ar ----------
+          print("=== E. language picker ===")
+          lsa = JAVA + "/org/telegram/ui/LanguageSelectActivity.java"
+          t = rd(lsa)
+          anchor = "            LocaleController.LocaleInfo info = arrayList.get(a);\n"
+          guard = (anchor +
+                   "            // Pejvin: the picker offers English, Persian and Arabic only.\n"
+                   "            String pejvinLangKey = info.getKey();\n"
+                   '            if (!("en".equals(pejvinLangKey) || "fa".equals(pejvinLangKey)'
+                   ' || "ar".equals(pejvinLangKey))) {\n'
+                   "                continue;\n"
+                   "            }\n")
+          if "pejvinLangKey" in t:
+              print("  [OK]   picker already filtered")
+          elif t.count(anchor) != 1:
+              fails.append("LanguageSelectActivity: the language loop was not found verbatim")
+          else:
+              t = t.replace(anchor, guard, 1)
+              sort_anchor = "        Collections.sort(sortedLanguages, comparator);\n"
+              if "unofficialLanguages.clear();" not in t and t.count(sort_anchor) == 1:
+                  t = t.replace(sort_anchor,
+                                "        unofficialLanguages.clear();  // Pejvin\n" + sort_anchor, 1)
+              wr(lsa, t)
+              print("  [OK]   picker limited to en / fa / ar")
+
+          # ---------- F. prove it before the 40-minute build ----------
+          print("=== F. verification ===")
+          for p in (RES + "/values/strings.xml", RES + "/values-fa/strings.xml", RES + "/values-ar/strings.xml"):
+              if not os.path.exists(p):
+                  fails.append("missing " + p)
+                  continue
+              try:
+                  ET.parse(p)
+              except Exception as e:
+                  fails.append("%s is not valid XML: %s" % (p, e))
+          if '<string name="AppName">' + NAME_EN + "</string>" not in rd(RES + "/values/strings.xml"):
+              fails.append("default AppName is not Pejvin")
+          if '<string name="AppName">' + NAME_FA + "</string>" not in rd(RES + "/values-fa/strings.xml"):
+              fails.append("Persian AppName is not پژوین")
+          if '<string name="AppName">' + NAME_AR + "</string>" not in rd(RES + "/values-ar/strings.xml"):
+              fails.append("Arabic AppName is not بيجفين")
+          fa_txt = rd(RES + "/values-fa/strings.xml")
+          if "\u062a\u0644\u06af\u0631\u0627\u0645" in fa_txt:
+              fails.append("%d 'تلگرام' left in the Persian pack" % fa_txt.count("\u062a\u0644\u06af\u0631\u0627\u0645"))
+          ar_txt = rd(RES + "/values-ar/strings.xml")
+          for w, _ in WORD_AR:
+              if w in ar_txt:
+                  fails.append("'%s' left in the Arabic pack" % w)
+          for p in (RES + "/values-fa/strings.xml", RES + "/values-ar/strings.xml"):
+              t = rd(p)
+              for needle in ("\u067e\u0698\u0648\u06cc\u0646", NAME_AR):
+                  if needle in t:
+                      print("  [OK]   %s carries %s" % (os.path.basename(os.path.dirname(p)), needle))
+                      break
+          print("  [OK]   %d check(s) failed" % len(fails))
+
+          if fails:
+              for f in fails:
+                  print("##[error] " + f)
+              sys.exit(1)
+
+          print("v4.0 patch complete")
           PY
 
       - name: Sanity check the rebrand
