@@ -1,5 +1,5 @@
 # ============================================================
-#   Pejvin  -  cloud build (v3.8)
+#   Pejvin  -  cloud build (v4.3: universal apk - arm64 + armv7 [+ x86])
 #   v3.5: the APK signing keystore is now created before the build.
 #   The repo gitignores TMessagesProj/config/release.keystore, so
 #   Gradle died at validateSigningAfatDebug. This keystore is a
@@ -41,6 +41,11 @@ name: build-pejvin-apk
 
 on:
   workflow_dispatch:
+    inputs:
+      x86:
+        description: "also package x86/x86_64 (emulators only - triples build time)"
+        type: boolean
+        default: false
 
 concurrency:
   group: pejvin-apk
@@ -244,6 +249,8 @@ jobs:
           cat local.properties
 
       - name: Icons + ABI filter
+        env:
+          IN_X86: ${{ inputs.x86 }}
         run: |
           set -euo pipefail
           echo "$LOGO_B64" | base64 -d > /tmp/pejvin-logo.png
@@ -366,9 +373,29 @@ jobs:
           find client/TMessagesProj/src/main/res -name "ic_launcher*.webp" | tee /tmp/leftover.txt
           test ! -s /tmp/leftover.txt || { echo "##[error] old webp icons still present"; exit 1; }
 
-          echo "--- restrict ABIs to arm64 ---"
-          sed -i 's/abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"/abiFilters "arm64-v8a"/' client/TMessagesProj_AppStandalone/build.gradle
+          # v4.3: the apk is UNIVERSAL - one file that installs on every real
+          # phone: arm64-v8a (modern) AND armeabi-v7a (32-bit, e.g. Galaxy M11
+          # SM-M115F, which reports armeabi-v7a only). Booting with
+          # x86=true packages x86/x86_64 as well, for emulators only.
+          echo "--- ABIs (x86 requested: ${IN_X86:-false}) ---"
+          if [ "${IN_X86:-false}" = "true" ]; then
+            echo "keeping all four ABIs - truly universal (slower build)"
+          else
+            sed -i 's/abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"/abiFilters "arm64-v8a", "armeabi-v7a"/' client/TMessagesProj_AppStandalone/build.gradle
+          fi
           grep -n 'abiFilters' client/TMessagesProj_AppStandalone/build.gradle
+          abi_line=$(grep 'abiFilters' client/TMessagesProj_AppStandalone/build.gradle | head -1)
+          echo "abiFilters is now: $abi_line"
+          # order-independent: the upstream line lists armeabi-v7a first
+          if ! echo "$abi_line" | grep -q 'arm64-v8a' || ! echo "$abi_line" | grep -q 'armeabi-v7a'; then
+            echo "##[error] the apk would miss an arm ABI: $abi_line"
+            exit 1
+          fi
+          echo "ok: both arm ABIs are in abiFilters"
+          if [ "${IN_X86:-false}" != "true" ] && echo "$abi_line" | grep -q x86; then
+            echo "##[error] x86 is in abiFilters but was not requested - the build would take 3x longer"
+            exit 1
+          fi
 
       - name: Rebrand to Pejvin
         shell: pwsh
@@ -1375,19 +1402,23 @@ jobs:
             echo "not in the work dir either - searching the whole filesystem"
             found=$(timeout 150 find / -xdev -iname '*.apk' -type f  2>/dev/null | head -1)
           fi
+          # v4.1: this used to guess "any file bigger than 20 MB the build just
+          # wrote". On 2026-12-31 that guess picked up /tmp/cmdline.zip (the
+          # Android SDK) and published it as Pejvin.apk. Never again: if there
+          # is no real apk, fail loudly and publish nothing.
           if [ -z "$found" ]; then
-            echo "no file named *.apk anywhere - looking for what the build just wrote"
-            found=$(timeout 240 find / -type f -newermt '-90 min' -size +20M 2>/dev/null \
-              | grep -v -E '^/(proc|sys|dev|usr|opt|var/lib|home/runner/\.gradle)' | head -1)
+            echo "::error::no *.apk anywhere on the runner - nothing was built, refusing to publish"
+            exit 1
           fi
           echo "::notice::apk search: [$(find . -iname '*.apk' -type f  2>/dev/null | head -6 | tr '\n' ' ')]"
           echo "chosen: [$found]"
-          if [ -n "$found" ]; then
-            cp "$found" out/Pejvin.apk
-            ls -lh out/
-          else
-            echo "::error::the build produced no apk anywhere on the runner"
+          # v4.1: a file named *.apk is not enough - it has to contain a manifest.
+          if ! unzip -l "$found" 2>/dev/null | grep -q 'AndroidManifest.xml'; then
+            echo "::error::$found is not an apk (no AndroidManifest.xml inside) - refusing to publish"
+            exit 1
           fi
+          cp "$found" out/Pejvin.apk
+          ls -lh out/
 
       - name: Strip android:testOnly if the build added it
         # AGP marks an APK testOnly when it runs in its IDE-injection mode, and
@@ -1427,7 +1458,17 @@ jobs:
           if [ ! -s out/Pejvin.apk ]; then echo "::warning::nothing to verify"; exit 0; fi
           echo "--- what came out of the build ---"
           ls -lh out/Pejvin.apk
-          unzip -l out/Pejvin.apk | grep -E 'AndroidManifest.xml|classes.*\.dex|lib/arm64' | head -5
+          unzip -l out/Pejvin.apk | grep -E 'AndroidManifest.xml|classes.*\.dex' | head -4
+          echo "--- ABIs inside the apk ---"
+          unzip -l out/Pejvin.apk | grep -o 'lib/[a-z0-9_-]*' | sort -u
+          if ! unzip -l out/Pejvin.apk | grep -q 'lib/armeabi-v7a/'; then
+            echo "::error::no lib/armeabi-v7a in the apk - 32-bit phones (Galaxy M11) cannot install it"
+            exit 1
+          fi
+          if ! unzip -l out/Pejvin.apk | grep -q 'lib/arm64-v8a/'; then
+            echo "::error::no lib/arm64-v8a in the apk - 64-bit phones would not install it"
+            exit 1
+          fi
           APKSIGNER=$(ls -d "${ANDROID_SDK_ROOT}"/build-tools/*/apksigner 2>/dev/null | tail -1)
           ZIPALIGN=$(ls -d "${ANDROID_SDK_ROOT}"/build-tools/*/zipalign 2>/dev/null | tail -1)
           echo "apksigner: $APKSIGNER"
@@ -1474,6 +1515,16 @@ jobs:
           if [ ! -s out/Pejvin.apk ]; then
             echo "::warning::no apk in out/ - nothing to publish"
             exit 0
+          fi
+          # v4.1: publish only something that is (a) really an apk and
+          # (b) has been through the sign+verify step.
+          if ! unzip -l out/Pejvin.apk 2>/dev/null | grep -q 'AndroidManifest.xml'; then
+            echo "::error::out/Pejvin.apk is not an apk - refusing to publish"
+            exit 1
+          fi
+          if [ ! -s out/SHA256.txt ]; then
+            echo "::error::the apk was never signed/verified - refusing to publish"
+            exit 1
           fi
           TAG="pejvin-$(date -u +%Y%m%d-%H%M%S)"
           gh release create "$TAG" out/Pejvin.apk \
