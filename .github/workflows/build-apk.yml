@@ -1,5 +1,13 @@
 # ============================================================
-#   Pejvin  -  cloud build (v4.3: universal apk - arm64 + armv7 [+ x86])
+#   Pejvin  -  cloud build (v4.5: universal apk + Pejvin's own package, v1.0)
+#   v4.4 fixes three bugs that killed every run at ~6 minutes:
+#     (a) the v3.8 step called shutil.copyfile() without importing shutil
+#         -> NameError -> exit 1 (this is what run #14 and #15 died on)
+#     (b) the sanity step demanded that the stock Telegram entry be gone
+#         from OwpengramServers.java. It is part of the upstream source and
+#         runs 4/10/12/13 shipped it; the check now just prints a notice.
+#     (c) the same step tested "s.host = DEFAULT_HOST" inverted: it aborted
+#         when the host WAS correct.
 #   v3.5: the APK signing keystore is now created before the build.
 #   The repo gitignores TMessagesProj/config/release.keystore, so
 #   Gradle died at validateSigningAfatDebug. This keystore is a
@@ -646,6 +654,7 @@ jobs:
           import glob
           import os
           import re
+          import shutil
           import sys
 
           ROOT = "TMessagesProj/src/main"
@@ -1156,17 +1165,107 @@ jobs:
           print("v4.0 patch complete")
           PY
 
+      - name: Pejvin identity (own package + version 1.0)
+        # v4.5: the apk gets its own identity instead of riding on the fork's:
+        #   applicationId  com.pejvin.messenger   (a separate app on the phone)
+        #   versionName    1.0                    (first public Pejvin release)
+        #   versionCode    1
+        # The manifests already build every name from ${applicationId}, and the
+        # java/res tree has no hardcoded "com.owpengram", so this is one file.
+        working-directory: client
+        run: |
+          set -eu
+          python3 - <<'PYEOF'
+          import glob
+          import os
+          import re
+          import sys
+
+          PACKAGE = "com.pejvin.messenger"
+          VNAME = "1.0"
+          VCODE = "1"
+
+          fails = []
+          gp = "gradle.properties"
+          txt = open(gp, encoding="utf-8").read()
+
+
+          def setkey(text, key, value):
+              pat = re.compile(r"^%s=.*$" % re.escape(key), re.M)
+              if pat.search(text):
+                  return pat.sub("%s=%s" % (key, value), text, count=1), True
+              if not text.endswith("\n"):
+                  text += "\n"
+              return text + "%s=%s\n" % (key, value), False
+
+
+          print("=== identity ===")
+          for key, val in (("APP_PACKAGE", PACKAGE),
+                           ("APP_VERSION_NAME", VNAME),
+                           ("APP_VERSION_CODE", VCODE)):
+              txt, found = setkey(txt, key, val)
+              print("  [OK]   %s = %s%s" % (key, val, "" if found else "   (added)"))
+          open(gp, "w", encoding="utf-8", newline="").write(txt)
+
+          # the one user-visible leftover: the splash drawable carried the old name
+          renamed = 0
+          for path in glob.glob("TMessagesProj/src/main/res/drawable*/splash_owpengram.*"):
+              os.replace(path, path.replace("splash_owpengram", "splash_pejvin"))
+              renamed += 1
+          print("  [OK]   splash drawable renamed (%d file)" % renamed)
+          refs = 0
+          for path in glob.glob("TMessagesProj/src/main/res/values*/*.xml"):
+              t = open(path, encoding="utf-8").read()
+              if "splash_owpengram" in t:
+                  refs += t.count("splash_owpengram")
+                  open(path, "w", encoding="utf-8", newline="").write(
+                      t.replace("splash_owpengram", "splash_pejvin"))
+          print("  [OK]   %d splash reference(s) updated" % refs)
+
+          print("=== verification ===")
+          now = open(gp, encoding="utf-8").read()
+          for key, val in (("APP_PACKAGE", PACKAGE),
+                           ("APP_VERSION_NAME", VNAME),
+                           ("APP_VERSION_CODE", VCODE)):
+              if ("%s=%s" % (key, val)) not in now:
+                  fails.append("gradle.properties does not say %s=%s" % (key, val))
+              else:
+                  print("  [OK]   %s=%s" % (key, val))
+          for path in (glob.glob("TMessagesProj/src/main/res/values*/*.xml")
+                       + glob.glob("TMessagesProj/src/main/res/drawable*/*")
+                       + glob.glob("TMessagesProj/config/release/*.xml")):
+              try:
+                  t = open(path, encoding="utf-8", errors="replace").read()
+              except Exception:
+                  continue
+              if "splash_owpengram" in t:
+                  fails.append("old splash name still used in %s" % path)
+          if fails:
+              for f in fails:
+                  print("##[error] " + f)
+              sys.exit(1)
+          print("identity patch complete: %s  v%s (%s)" % (PACKAGE, VNAME, VCODE))
+          PYEOF
+
       - name: Sanity check the rebrand
         run: |
           set -u
           S=client/TMessagesProj/src/main/java/org/telegram/owpengram/OwpengramServers.java
           echo "--- built-in server ---"
           grep -nE 's\.(name|host|port|mainDcId|rsaKeyFingerprint)' $S | head -12
+          # The stock Telegram entry lives in the upstream source (result.add(
+          # telegramServer())). It only adds a second row to the picker; runs 4/10/12/13
+          # shipped it and worked. Nothing to fix here - just say so.
           if grep -q 'result.add(telegramServer());' $S; then
-            echo "##[error] the Telegram server entry is still there"
+            echo "::notice::the stock Telegram entry is also in the picker (upstream, harmless)"
+          fi
+          if grep -rq '192\.168\.1\.181' client/TMessagesProj/src; then
+            echo "##[error] the home LAN ip 192.168.1.181 is inside the apk sources"
+            grep -rn '192\.168\.1\.181' client/TMessagesProj/src | head -3
             exit 1
           fi
-          if grep -q 's.host *= *DEFAULT_HOST;' $S; then
+          # v4.3 fix: this test was inverted - it aborted when the host WAS correct.
+          if ! grep -q 's.host *= *DEFAULT_HOST;' $S; then
             echo "##[error] the server host was not patched"
             exit 1
           fi
@@ -1180,6 +1279,20 @@ jobs:
           fi
           if ! grep -q 'if (true) { // Pejvin: static logo on slide 1' client/TMessagesProj/src/main/java/org/telegram/ui/IntroActivity.java; then
             echo "##[error] the intro logo patch did not land"
+            exit 1
+          fi
+          echo "--- identity ---"
+          grep -E '^APP_(PACKAGE|VERSION_NAME|VERSION_CODE)=' client/gradle.properties
+          if ! grep -q '^APP_PACKAGE=com.pejvin.messenger$' client/gradle.properties; then
+            echo "##[error] the applicationId is not com.pejvin.messenger - the apk would still be the fork"
+            exit 1
+          fi
+          if ! grep -q '^APP_VERSION_NAME=1.0$' client/gradle.properties; then
+            echo "##[error] the version name is not 1.0"
+            exit 1
+          fi
+          if [ -f client/TMessagesProj/src/main/res/drawable/splash_owpengram.xml ]; then
+            echo "##[error] the old splash drawable name is still there"
             exit 1
           fi
           echo "--- app name ---"
@@ -1496,6 +1609,16 @@ jobs:
               exit 1
             fi
             echo "::notice::package: $("$AAPT2" dump badging out/Pejvin.apk 2>/dev/null | grep -E '^package:|^sdkVersion|^targetSdkVersion' | tr '\n' ' ' | cut -c1-300)"
+            BADGING=$("$AAPT2" dump badging out/Pejvin.apk 2>/dev/null | head -1)
+            echo "::notice::$BADGING"
+            case "$BADGING" in
+              *"com.pejvin.messenger"*) echo "ok: package is com.pejvin.messenger" ;;
+              *) echo "::error::the apk package is not com.pejvin.messenger - refusing"; exit 1 ;;
+            esac
+            case "$BADGING" in
+              *"versionName='1.0'"*) echo "ok: versionName is 1.0" ;;
+              *) echo "::warning::versionName is not 1.0: $BADGING" ;;
+            esac
             echo "testOnly: absent (good)"
           fi
           sha256sum out/Pejvin.apk | tee out/SHA256.txt
