@@ -1,5 +1,5 @@
 # ============================================================
-#   Pejvin  -  cloud build (v4.5: universal apk + Pejvin's own package, v1.0)
+#   Pejvin  -  cloud build (v4.6: own package, universal apk, sanity fixed)
 #   v4.4 fixes three bugs that killed every run at ~6 minutes:
 #     (a) the v3.8 step called shutil.copyfile() without importing shutil
 #         -> NameError -> exit 1 (this is what run #14 and #15 died on)
@@ -1264,9 +1264,21 @@ jobs:
             grep -rn '192\.168\.1\.181' client/TMessagesProj/src | head -3
             exit 1
           fi
-          # v4.3 fix: this test was inverted - it aborted when the host WAS correct.
-          if ! grep -q 's.host *= *DEFAULT_HOST;' $S; then
-            echo "##[error] the server host was not patched"
+          # v4.6 fix: polarity. After step 12 the host line holds a literal
+          # ("nexa.localip.ir"), so grepping for DEFAULT_HOST can never succeed -
+          # the old form of this test aborted exactly when the patch HAD worked
+          # (that is what killed run #20 after 6m: 'the server host was not patched').
+          if grep -q 's\.host *= *DEFAULT_HOST;' $S; then
+            echo "##[error] the server host was not patched - still DEFAULT_HOST"
+            exit 1
+          fi
+          if ! grep -q 's\.host *= *"nexa\.localip\.ir";' $S; then
+            echo "##[error] the built-in server host is not nexa.localip.ir"
+            grep -nE 's\.host' $S | head -5
+            exit 1
+          fi
+          if ! grep -q 's\.port *= *2398;' $S; then
+            echo "##[error] the built-in server port is not 2398"
             exit 1
           fi
           if ! grep -q 'resolveHost(server.host),' $S; then
